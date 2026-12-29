@@ -40,3 +40,7 @@ android/**/.cxx/
 *.zip
 .env
 .env.*
+
+# Track sanitized README sample comparisons
+!Docs/assets/
+!Docs/assets/*.jpg
