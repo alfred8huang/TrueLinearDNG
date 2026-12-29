@@ -1,0 +1,35 @@
+# SwiftPM, Xcode and local build products
+.build/
+.swiftpm/
+DerivedData/
+*.xcresult/
+xcuserdata/
+*.xcuserstate
+.DS_Store
+*.profraw
+*.dSYM/
+*.metallib
+
+# Keep captures, renders and custom color tables local
+.local/
+*.dng
+*.DNG
+*.heic
+*.HEIC
+*.heif
+*.HEIF
+*.jpg
+*.JPG
+*.jpeg
+*.JPEG
+*.tif
+*.tiff
+*.png
+*.cube
+*.CUBE
+*.rgba16f
+*.tiles
+*.log
+*.zip
+.env
+.env.*
