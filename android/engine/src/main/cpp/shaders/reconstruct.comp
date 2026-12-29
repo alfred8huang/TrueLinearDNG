@@ -1,0 +1,283 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 0) readonly buffer SrcBuf { uvec2 srcPixels[]; };
+layout(std430, binding = 1) writeonly buffer DstBuf { uvec2 dstPixels[]; };
+layout(std430, binding = 2) readonly buffer AxisXBuf { uint xsWords[]; };
+layout(std430, binding = 3) readonly buffer AxisYBuf { uint ysWords[]; };
+
+layout(push_constant) uniform PC {
+    int srcW, srcH;
+    int cellX0, cellY0;
+    int cellCountX, cellCountY;
+    int tileX0, tileY0;
+    int tileW, tileH;
+    int mild;
+} pc;
+
+const int kDx[12] = int[12](0, 1, -1, 0, 1, 2, -1, 0, 1, 2, 0, 1);
+const int kDy[12] = int[12](-1, -1, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2);
+const int kCenter[4] = int[4](3, 4, 7, 8);
+const int kUp[4] = int[4](0, 1, 3, 4);
+const int kDown[4] = int[4](7, 8, 10, 11);
+
+struct Basis {
+    float left, right, start, end, area;
+};
+struct Span {
+    int first, n;
+    float f[2];
+    float mixed;
+    Basis basis[2];
+};
+
+Span loadSpanX(int cell) {
+    int base = (cell + 1) * 15;
+    Span s;
+    s.first = int(xsWords[base + 0]);
+    s.n = int(xsWords[base + 1]);
+    s.f[0] = uintBitsToFloat(xsWords[base + 2]);
+    s.f[1] = uintBitsToFloat(xsWords[base + 3]);
+    s.mixed = uintBitsToFloat(xsWords[base + 4]);
+    for (int j = 0; j < 2; ++j) {
+        int b = base + 5 + j * 5;
+        s.basis[j].left  = uintBitsToFloat(xsWords[b + 0]);
+        s.basis[j].right = uintBitsToFloat(xsWords[b + 1]);
+        s.basis[j].start = uintBitsToFloat(xsWords[b + 2]);
+        s.basis[j].end   = uintBitsToFloat(xsWords[b + 3]);
+        s.basis[j].area  = uintBitsToFloat(xsWords[b + 4]);
+    }
+    return s;
+}
+
+Span loadSpanY(int cell) {
+    int base = (cell + 1) * 15;
+    Span s;
+    s.first = int(ysWords[base + 0]);
+    s.n = int(ysWords[base + 1]);
+    s.f[0] = uintBitsToFloat(ysWords[base + 2]);
+    s.f[1] = uintBitsToFloat(ysWords[base + 3]);
+    s.mixed = uintBitsToFloat(ysWords[base + 4]);
+    for (int j = 0; j < 2; ++j) {
+        int b = base + 5 + j * 5;
+        s.basis[j].left  = uintBitsToFloat(ysWords[b + 0]);
+        s.basis[j].right = uintBitsToFloat(ysWords[b + 1]);
+        s.basis[j].start = uintBitsToFloat(ysWords[b + 2]);
+        s.basis[j].end   = uintBitsToFloat(ysWords[b + 3]);
+        s.basis[j].area  = uintBitsToFloat(ysWords[b + 4]);
+    }
+    return s;
+}
+
+vec3 loadSrc(int x, int y) {
+    int cx = clamp(x, 0, pc.srcW - 1);
+    int cy = clamp(y, 0, pc.srcH - 1);
+    uvec2 p = srcPixels[cy * pc.srcW + cx];
+    return vec3(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x);
+}
+
+uvec2 packHalf4(vec4 v) {
+    return uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));
+}
+
+float p3Y(vec3 a) {
+    return 0.22897456 * a.r + 0.69173852 * a.g + 0.07928691 * a.b;
+}
+
+float exchange(float a, float b, bool mild) {
+    precise float delta = a - b;
+    precise float d2 = delta * delta;
+    return 0.00625 / (1.0 + 20.0 * d2) + (mild ? 0.012 * d2 / (0.04 + d2) : 0.0);
+}
+
+float evalKernel(vec4 g, float x, float y) {
+    precise float d = g.x * x * x + g.y * x * y + g.z * y * y;
+    precise float w = 1.0 / (1.0 + d);
+    w = w * w;
+    return w * w;
+}
+
+void main() {
+    int gx = int(gl_GlobalInvocationID.x);
+    int gy = int(gl_GlobalInvocationID.y);
+    if (gx >= pc.cellCountX || gy >= pc.cellCountY) return;
+
+    int ix = pc.cellX0 + gx;
+    int iy = pc.cellY0 + gy;
+    Span xs = loadSpanX(ix);
+    Span ys = loadSpanY(iy);
+    int N = xs.n * ys.n;
+    if (N <= 0 || N > 4) return;
+
+    vec3 tapRGB[12];
+    float tapZ[12];
+    for (int k = 0; k < 12; ++k) {
+        vec3 rgb = loadSrc(ix + kDx[k], iy + kDy[k]);
+        tapRGB[k] = rgb;
+        tapZ[k] = asinh(p3Y(rgb) / 0.06);
+    }
+
+    bool isMild = (pc.mild != 0);
+    precise float xx = 0.0, xy = 0.0, yy = 0.0, curve = 0.0, range = 0.0001;
+    float links[16];
+    for (int i = 0; i < 16; ++i) links[i] = 0.0;
+
+    for (int i = 0; i < 4; ++i) {
+        int k = kCenter[i];
+        precise float dxz = (tapZ[k + 1] - tapZ[k - 1]) * 0.5;
+        precise float dyz = (tapZ[kDown[i]] - tapZ[kUp[i]]) * 0.5;
+        xx = xx + dxz * dxz;
+        xy = xy + dxz * dyz;
+        yy = yy + dyz * dyz;
+        int px = ix + kDx[k];
+        int py = iy + kDy[k];
+        if (px < 0 || py < 0 || px >= pc.srcW || py >= pc.srcH) continue;
+        int other[4] = int[4](k - 1, k + 1, kUp[i], kDown[i]);
+        curve = curve + abs(tapZ[k - 1] + tapZ[k + 1] - 2.0 * tapZ[k])
+                      + abs(tapZ[kUp[i]] + tapZ[kDown[i]] - 2.0 * tapZ[k]);
+        for (int d = 0; d < 4; ++d) {
+            int j = other[d];
+            range = range + abs(tapZ[k] - tapZ[j]);
+            int qx = ix + kDx[j];
+            int qy = iy + kDy[j];
+            if (qx < 0 || qy < 0 || qx >= pc.srcW || qy >= pc.srcH) continue;
+            links[i * 4 + d] = exchange(tapZ[k], tapZ[j], isMild);
+        }
+    }
+
+    precise float inv = 1.0 / (xx + yy + 0.0025);
+    precise float coh = sqrt((xx - yy) * (xx - yy) + 4.0 * xy * xy) * inv;
+    precise float uni = 0.96 - 0.23 * coh;
+    precise float strength = (isMild ? 1.65 : 2.5) * inv;
+    precise float sharp = 0.32 * clamp((curve / range - 0.15) / 0.6, 0.0, 1.0);
+    vec4 g = vec4(uni + strength * xx, 2.0 * strength * xy, uni + strength * yy, sharp);
+
+    float baseW[4][12];
+    float mass[12];
+    for (int k = 0; k < 12; ++k) mass[k] = 0.0;
+
+    precise float mixVal = xs.mixed * ys.mixed;
+    precise float capacity = 0.0;
+    float room[4];
+    for (int j = 0; j < N; ++j) {
+        Basis bx = xs.basis[j % xs.n];
+        Basis by = ys.basis[j / xs.n];
+        float lx[2] = float[2](bx.left, bx.right);
+        float ly[2] = float[2](by.left, by.right);
+        float tx[2] = float[2](bx.end - 2.0 * bx.start, bx.start - 2.0 * bx.end);
+        float ty[2] = float[2](by.end - 2.0 * by.start, by.start - 2.0 * by.end);
+
+        baseW[j][0]  = lx[0] * by.start;
+        baseW[j][1]  = lx[1] * by.start;
+        baseW[j][2]  = bx.start * ly[0];
+        baseW[j][5]  = bx.end * ly[0];
+        baseW[j][6]  = bx.start * ly[1];
+        baseW[j][9]  = bx.end * ly[1];
+        baseW[j][10] = lx[0] * by.end;
+        baseW[j][11] = lx[1] * by.end;
+
+        for (int i = 0; i < 4; ++i) {
+            int k = kCenter[i];
+            int u = kDx[k];
+            int v = kDy[k];
+            baseW[j][k] = lx[u] * ly[v] + tx[u] * ly[v] + lx[u] * ty[v];
+        }
+        for (int i = 0; i < 4; ++i) {
+            int k = kCenter[i];
+            int p[4] = int[4](k - 1, k + 1, kUp[i], kDown[i]);
+            float area = (kDx[k] != 0 ? bx.area : (1.0 - bx.area)) * (kDy[k] != 0 ? by.area : (1.0 - by.area));
+            for (int d = 0; d < 4; ++d) {
+                float transfer = area * links[i * 4 + d];
+                baseW[j][p[d]] += transfer;
+                baseW[j][k] -= transfer;
+            }
+        }
+        room[j] = mixVal > 0.0 ? min(baseW[j][4], baseW[j][7]) : min(baseW[j][3], baseW[j][8]);
+        capacity = capacity + room[j];
+    }
+
+    for (int j = 0; j < N; ++j) {
+        float delta = capacity > 0.0 ? mixVal * room[j] / capacity : 0.0;
+        baseW[j][3] += delta;
+        baseW[j][4] -= delta;
+        baseW[j][7] -= delta;
+        baseW[j][8] += delta;
+        for (int k = 0; k < 12; ++k) mass[k] += baseW[j][k];
+    }
+
+    float a[4][12];
+    float sumRow[4];
+    for (int j = 0; j < 4; ++j) sumRow[j] = 0.0;
+
+    for (int k = 0; k < 12; ++k) {
+        precise float denom = 0.0;
+        for (int j = 0; j < N; ++j) {
+            float q = (N == 1) ? 1.0 : evalKernel(g, float(kDx[k]) - xs.f[j % xs.n], float(kDy[k]) - ys.f[j / xs.n]);
+            a[j][k] = q;
+            denom = denom + q;
+        }
+        float factor = mass[k] / denom;
+        for (int j = 0; j < N; ++j) {
+            a[j][k] *= factor;
+            sumRow[j] += a[j][k];
+        }
+    }
+
+    precise float deficit = 0.0;
+    float carry[12];
+    for (int k = 0; k < 12; ++k) carry[k] = 0.0;
+    for (int j = 0; j < N; ++j) {
+        if (sumRow[j] <= 1.0) {
+            deficit = deficit + (1.0 - sumRow[j]);
+            continue;
+        }
+        float factor = 1.0 / sumRow[j];
+        for (int k = 0; k < 12; ++k) {
+            float v = a[j][k] * factor;
+            carry[k] += a[j][k] - v;
+            a[j][k] = v;
+        }
+    }
+
+    float blend = 0.90;
+    for (int j = 0; j < N; ++j) {
+        float part = (sumRow[j] < 1.0 && deficit > 0.0) ? (1.0 - sumRow[j]) / deficit : 0.0;
+        precise float ex = 0.0, ey = 0.0;
+        for (int k = 0; k < 12; ++k) {
+            a[j][k] += part * carry[k];
+            ex = ex + (baseW[j][k] - a[j][k]) * float(kDx[k]);
+            ey = ey + (baseW[j][k] - a[j][k]) * float(kDy[k]);
+        }
+        float m = 0.5 * (1.0 - g.w);
+        a[j][3] -= m * (ex + ey);
+        a[j][4] += m * (ex - ey);
+        a[j][7] += m * (ey - ex);
+        a[j][8] += m * (ex + ey);
+        for (int ci = 0; ci < 4; ++ci) {
+            int k = kCenter[ci];
+            if (a[j][k] < 0.0) {
+                blend = min(blend, baseW[j][k] / (baseW[j][k] - a[j][k]));
+            }
+        }
+    }
+
+    for (int j = 0; j < N; ++j) {
+        precise float norm = 0.0;
+        for (int k = 0; k < 12; ++k) {
+            a[j][k] = max(0.0, baseW[j][k] + blend * (a[j][k] - baseW[j][k]));
+            norm = norm + a[j][k];
+        }
+        float invNorm = 1.0 / norm;
+        precise vec3 rgb = vec3(0.0);
+        for (int k = 0; k < 12; ++k) {
+            rgb = rgb + tapRGB[k] * (a[j][k] * invNorm);
+        }
+        int outX = xs.first + (j % xs.n);
+        int outY = ys.first + (j / xs.n);
+        if (outX >= pc.tileX0 && outX < pc.tileX0 + pc.tileW &&
+            outY >= pc.tileY0 && outY < pc.tileY0 + pc.tileH) {
+            int localIdx = (outY - pc.tileY0) * pc.tileW + (outX - pc.tileX0);
+            dstPixels[localIdx] = packHalf4(vec4(rgb, 1.0));
+        }
+    }
+}

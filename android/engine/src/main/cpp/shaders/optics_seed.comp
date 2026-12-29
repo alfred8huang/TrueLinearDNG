@@ -1,0 +1,54 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 0) readonly buffer SrcBuf { uvec2 srcPixels[]; };
+layout(std430, binding = 1) writeonly buffer FineBuf { uvec2 finePixels[]; };
+layout(std430, binding = 2) writeonly buffer GlowBuf { uvec2 glowPixels[]; };
+
+layout(push_constant) uniform PC {
+    int srcW, srcH;
+    int fineW, fineH;
+    int glowW, glowH;
+} pc;
+
+vec4 loadHalf4(int x, int y) {
+    int cx = clamp(x, 0, pc.srcW - 1);
+    int cy = clamp(y, 0, pc.srcH - 1);
+    uvec2 p = srcPixels[cy * pc.srcW + cx];
+    return vec4(unpackHalf2x16(p.x), unpackHalf2x16(p.y));
+}
+
+uvec2 packHalf4(vec4 v) {
+    return uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));
+}
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    if (x >= pc.glowW || y >= pc.glowH) return;
+
+    precise vec3 energy = vec3(0.0);
+    precise float total = 0.0;
+    for (int v = 0; v < 2; ++v) {
+        for (int u = 0; u < 2; ++u) {
+            precise vec3 sum = vec3(0.0);
+            for (int j = 0; j < 2; ++j) {
+                for (int i = 0; i < 2; ++i) {
+                    vec3 rgb = loadHalf4(x * 4 + u * 2 + i, y * 4 + v * 2 + j).rgb;
+                    sum = sum + rgb;
+                    float m = max(rgb.r, max(rgb.g, rgb.b));
+                    if (m > 1.0) {
+                        energy = energy + rgb * ((m - 1.0) / m);
+                        total = total + (m - 1.0);
+                    }
+                }
+            }
+            int fx = x * 2 + u;
+            int fy = y * 2 + v;
+            if (fx < pc.fineW && fy < pc.fineH) {
+                finePixels[fy * pc.fineW + fx] = packHalf4(vec4(sum * 0.25, 1.0));
+            }
+        }
+    }
+    glowPixels[y * pc.glowW + x] = packHalf4(vec4(energy * 0.0625, total * 0.0625));
+}

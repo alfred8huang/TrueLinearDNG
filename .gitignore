@@ -10,6 +10,13 @@ xcuserdata/
 *.dSYM/
 *.metallib
 
+# Android / Gradle / CMake build products
+android/.gradle/
+android/.cxx/
+android/local.properties
+android/**/build/
+android/**/.cxx/
+
 # Keep captures, renders and custom color tables local
 .local/
 *.dng

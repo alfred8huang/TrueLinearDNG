@@ -1,0 +1,31 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 0) readonly buffer GlowBuf { uvec2 glowPixels[]; };
+layout(std430, binding = 1) writeonly buffer HaloBuf { uvec2 haloPixels[]; };
+
+layout(push_constant) uniform PC {
+    int glowW, glowH;
+    int haloW, haloH;
+} pc;
+
+uvec2 packHalf4(vec4 v) {
+    return uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));
+}
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    if (x >= pc.haloW || y >= pc.haloH) return;
+
+    precise float sum = 0.0;
+    for (int j = 0; j < 2; ++j) {
+        int gy = min(2 * y + j, pc.glowH - 1);
+        for (int i = 0; i < 2; ++i) {
+            int gx = min(2 * x + i, pc.glowW - 1);
+            uvec2 p = glowPixels[gy * pc.glowW + gx];
+            sum = sum + unpackHalf2x16(p.y).y;
+        }
+    }
+    haloPixels[y * pc.haloW + x] = packHalf4(vec4(sum * 0.25, 0.0, 0.0, 1.0));
+}

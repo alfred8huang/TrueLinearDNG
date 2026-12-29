@@ -1,6 +1,6 @@
 # TrueLinearDNG
 
-[English](README.md) · [RAW 9 实测说明](Docs/RAW9.zh-CN.md) · [MIT](LICENSE)
+[English](README.md) · [Android 适配（Vulkan 1.1 / CPU）](android/README.md) · [RAW 9 实测说明](Docs/RAW9.zh-CN.md) · [MIT](LICENSE)
 
 TrueLinearDNG 是一个面向 Apple 平台的 Swift 与 Metal 图像处理包。输入一张兼容的 1200 万像素 Apple ProRAW 或 Project Indigo DNG，就能读取场景线性 Display P3 画布，也可以直接导出约 2400 万或 4800 万像素的 10 位 Display P3 HEIF。
 
@@ -92,5 +92,15 @@ bash Verification/ios.sh    # 无签名 arm64 构建及独立客户端链接
 ```
 
 [实测说明](Docs/RAW9.zh-CN.md)列出了 RAW 控制、对照方法、内存预算和验证边界。iOS 已验证编译与链接，真机性能和暂定的 640 MiB 编码预留仍需实测。
+
+## Android（Vulkan 1.1 Compute + CPU）
+
+[`android/`](android/) 子目录提供完整的 Android Gradle / NDK 库模块（`:engine`，`io.truelinear.dng.TrueLinearDNG`，API 29+，`arm64-v8a` & `x86_64`，满足 16 KB 页对齐）：
+
+- **Vulkan 1.1 Compute 加速**：内嵌已通过 `spirv-val` 校验的 SPIR-V 字节码（下游构建无需 Vulkan SDK 或 `glslc`），运行时 `dlopen("libvulkan.so")` 动态加载；
+- **无感 CPU 自动回退**：默认 `Backend.AUTO` 优先 Vulkan 1.1，不兼容或无 GPU 环境自动回退多线程 CPU；
+- **`576×320` 分块流式管线**：覆盖 12 MP -> 24 MP / 48 MP 12-tap EASU 重建、低频光学（柔光/辉光/光晕）、Day 7 高光肩部与四面体 3D `.cube` LUT。
+
+Kotlin / JNI 调用方式与离线验证详情见 [`android/README.md`](android/README.md)。
 
 [MIT 许可证](LICENSE)

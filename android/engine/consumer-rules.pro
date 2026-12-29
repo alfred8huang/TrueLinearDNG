@@ -1,0 +1,2 @@
+-keep class io.truelinear.dng.TrueLinearDNG { *; }
+-keep class io.truelinear.dng.TrueLinearDNG$* { *; }

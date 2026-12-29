@@ -1,0 +1,35 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 0) readonly buffer InBuf { uvec2 inPixels[]; };
+layout(std430, binding = 1) writeonly buffer OutBuf { uvec2 outPixels[]; };
+
+layout(push_constant) uniform PC {
+    int width, height;
+    int dx, dy;
+    float w0, w1, w2, w3, w4, w5, w6, w7, w8;
+} pc;
+
+vec3 loadRGB(int x, int y) {
+    int cx = clamp(x, 0, pc.width - 1);
+    int cy = clamp(y, 0, pc.height - 1);
+    uvec2 p = inPixels[cy * pc.width + cx];
+    return vec3(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x);
+}
+
+uvec2 packHalf4(vec4 v) {
+    return uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));
+}
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    if (x >= pc.width || y >= pc.height) return;
+
+    float weights[9] = float[9](pc.w0, pc.w1, pc.w2, pc.w3, pc.w4, pc.w5, pc.w6, pc.w7, pc.w8);
+    precise vec3 v = vec3(0.0);
+    for (int k = -8; k <= 8; ++k) {
+        v = v + loadRGB(x + pc.dx * k, y + pc.dy * k) * weights[abs(k)];
+    }
+    outPixels[y * pc.width + x] = packHalf4(vec4(v, 1.0));
+}

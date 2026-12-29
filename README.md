@@ -1,6 +1,6 @@
 # TrueLinearDNG
 
-[简体中文](README.zh-CN.md) · [RAW 9 measurements](Docs/RAW9.md) · [MIT](LICENSE)
+[简体中文](README.zh-CN.md) · [Android (Vulkan 1.1 / CPU)](android/README.md) · [RAW 9 measurements](Docs/RAW9.md) · [MIT](LICENSE)
 
 TrueLinearDNG is a Swift and Metal package for processing a single local DNG on Apple platforms. Start with a supported 12 MP Apple ProRAW or Project Indigo DNG. Read a scene-linear Display P3 canvas for editing, or export a 10-bit Display P3 HEIF at roughly 24 or 48 MP.
 
@@ -92,5 +92,15 @@ bash Verification/ios.sh    # Unsigned arm64 build and separate client link
 ```
 
 The [measurement notes](Docs/RAW9.md) explain the RAW controls, comparisons, memory budget and test limits. iOS validation covers compilation and linking. On-device performance and the provisional 640 MiB encoder allowance still need measurement.
+
+## Android (Vulkan 1.1 Compute + CPU)
+
+The [`android/`](android/) subdirectory provides the Android NDK / Gradle library module (`:engine`, `io.truelinear.dng.TrueLinearDNG`, API 29+, `arm64-v8a` & `x86_64`, 16 KB page-aligned) with:
+
+- **Vulkan 1.1 Compute backend** with embedded, `spirv-val`-verified SPIR-V shaders (no Vulkan SDK or `glslc` required at build time) and runtime `dlopen("libvulkan.so")` loading;
+- **Automatic CPU fallback** (`Backend.AUTO` -> Vulkan 1.1 when available, otherwise multi-threaded CPU);
+- **Bounded `576×320` tile streaming** for 12 MP -> 24 MP / 48 MP reconstruction, optical diffusion/glow/halation, Day 7 highlight shoulder, and tetrahedral 3D `.cube` LUTs.
+
+See [`android/README.md`](android/README.md) for Kotlin/JNI usage, shader regeneration, and build verification details.
 
 [MIT license](LICENSE)

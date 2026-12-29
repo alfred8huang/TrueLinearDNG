@@ -1,0 +1,188 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 0) readonly buffer InTileBuf { uvec2 inTile[]; };
+layout(std430, binding = 1) writeonly buffer OutTileBuf { uvec2 outTile[]; };
+layout(std430, binding = 2) readonly buffer SoftBuf { uvec2 softPixels[]; };
+layout(std430, binding = 3) readonly buffer GlowBuf { uvec2 glowPixels[]; };
+layout(std430, binding = 4) readonly buffer HaloBuf { uvec2 haloPixels[]; };
+layout(std430, binding = 5) readonly buffer LutBuf { float lutRGB[]; };
+
+layout(push_constant) uniform PC {
+    int tileX0, tileY0, tileW, tileH;
+    int softW, softH, haloW, haloH;
+    float scaleX, scaleY;
+    float diffusion, glow, halation;
+    int enableOptics;
+    int applyGrade;
+    int lutEdge;
+    int lutEncoded;
+    float origR, origG, origB;
+    float extR, extG, extB;
+} pc;
+
+vec3 loadHalf3Soft(int x, int y) {
+    int cx = clamp(x, 0, pc.softW - 1);
+    int cy = clamp(y, 0, pc.softH - 1);
+    uvec2 p = softPixels[cy * pc.softW + cx];
+    return vec3(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x);
+}
+
+vec3 loadHalf3Glow(int x, int y) {
+    int cx = clamp(x, 0, pc.softW - 1);
+    int cy = clamp(y, 0, pc.softH - 1);
+    uvec2 p = glowPixels[cy * pc.softW + cx];
+    return vec3(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x);
+}
+
+float loadHalfHaloR(int x, int y) {
+    int cx = clamp(x, 0, pc.haloW - 1);
+    int cy = clamp(y, 0, pc.haloH - 1);
+    uvec2 p = haloPixels[cy * pc.haloW + cx];
+    return unpackHalf2x16(p.x).x;
+}
+
+vec3 sampleSoft(float x, float y) {
+    int i = int(floor(x));
+    int j = int(floor(y));
+    float fx = x - float(i);
+    float fy = y - float(j);
+    vec3 a = loadHalf3Soft(i, j), b = loadHalf3Soft(i + 1, j);
+    vec3 c = loadHalf3Soft(i, j + 1), d = loadHalf3Soft(i + 1, j + 1);
+    vec3 top = a + (b - a) * fx;
+    vec3 bot = c + (d - c) * fx;
+    return top + (bot - top) * fy;
+}
+
+vec3 sampleGlow(float x, float y) {
+    int i = int(floor(x));
+    int j = int(floor(y));
+    float fx = x - float(i);
+    float fy = y - float(j);
+    vec3 a = loadHalf3Glow(i, j), b = loadHalf3Glow(i + 1, j);
+    vec3 c = loadHalf3Glow(i, j + 1), d = loadHalf3Glow(i + 1, j + 1);
+    vec3 top = a + (b - a) * fx;
+    vec3 bot = c + (d - c) * fx;
+    return top + (bot - top) * fy;
+}
+
+float sampleHalo(float x, float y) {
+    int i = int(floor(x));
+    int j = int(floor(y));
+    float fx = x - float(i);
+    float fy = y - float(j);
+    float a = loadHalfHaloR(i, j), b = loadHalfHaloR(i + 1, j);
+    float c = loadHalfHaloR(i, j + 1), d = loadHalfHaloR(i + 1, j + 1);
+    float top = a + (b - a) * fx;
+    float bot = c + (d - c) * fx;
+    return top + (bot - top) * fy;
+}
+
+vec3 lutAt(ivec3 c) {
+    int e = pc.lutEdge;
+    int idx = (c.x + e * (c.y + e * c.z)) * 3;
+    return vec3(lutRGB[idx], lutRGB[idx + 1], lutRGB[idx + 2]);
+}
+
+vec3 lutVertex(ivec3 c) {
+    if ((c.x | c.y | c.z) >= 0) return lutAt(c);
+    ivec3 base = max(c, ivec3(0));
+    vec3 first = lutAt(base);
+    precise vec3 outC = first;
+    if (c.x < 0) outC = outC + (lutAt(base + ivec3(1, 0, 0)) - first) * float(c.x);
+    if (c.y < 0) outC = outC + (lutAt(base + ivec3(0, 1, 0)) - first) * float(c.y);
+    if (c.z < 0) outC = outC + (lutAt(base + ivec3(0, 0, 1)) - first) * float(c.z);
+    return outC;
+}
+
+float srgbEncodeCh(float x) {
+    float c = clamp(x, 0.0, 1.0);
+    return c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+}
+
+float srgbDecodeCh(float x) {
+    float c = clamp(x, 0.0, 1.0);
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+vec3 p3ToEncodedSRGB(vec3 p) {
+    return vec3(
+        srgbEncodeCh(1.2249401763 * p.r - 0.2249401763 * p.g),
+        srgbEncodeCh(1.0420569547 * p.g - 0.0420569547 * p.r),
+        srgbEncodeCh(1.0982736001 * p.b - 0.0196375546 * p.r - 0.0786360456 * p.g)
+    );
+}
+
+vec3 encodedSRGBToP3(vec3 code) {
+    float r = srgbDecodeCh(code.r);
+    float g = srgbDecodeCh(code.g);
+    float b = srgbDecodeCh(code.b);
+    return vec3(
+        0.8224619687 * r + 0.1775380313 * g,
+        0.0331941989 * r + 0.9668058011 * g,
+        0.0170826307 * r + 0.0723974407 * g + 0.9105199286 * b
+    );
+}
+
+uvec2 packHalf4(vec4 v) {
+    return uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));
+}
+
+void main() {
+    int lx = int(gl_GlobalInvocationID.x);
+    int ly = int(gl_GlobalInvocationID.y);
+    if (lx >= pc.tileW || ly >= pc.tileH) return;
+
+    int idx = ly * pc.tileW + lx;
+    uvec2 p = inTile[idx];
+    vec3 v = vec3(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x);
+
+    if (pc.enableOptics != 0) {
+        float sx = (float(pc.tileX0 + lx) + 0.5) * pc.scaleX;
+        float sy = (float(pc.tileY0 + ly) + 0.5) * pc.scaleY;
+        vec3 diff = sampleSoft(sx * 0.25 - 0.5, sy * 0.25 - 0.5);
+        vec3 bloom = sampleGlow(sx * 0.25 - 0.5, sy * 0.25 - 0.5);
+        float red = sampleHalo(sx * 0.125 - 0.5, sy * 0.125 - 0.5);
+        v = v + (diff - v) * pc.diffusion + bloom * pc.glow + vec3(1.0, 0.22, 0.055) * (pc.halation * red);
+        // Round to FP16 between Scene and Grade (matches pipeline.cpp checked(optics.compose))
+        uvec2 scenePacked = packHalf4(vec4(v, 1.0));
+        v = vec3(unpackHalf2x16(scenePacked.x), unpackHalf2x16(scenePacked.y).x);
+    }
+
+    if (pc.applyGrade != 0) {
+        float m = max(v.r, max(v.g, v.b));
+        if (m > 0.75) {
+            precise float t = (m - 0.75) * 4.0;
+            v = v * ((1.0 - 0.25 * (1.0 + 2.0 * t) / (1.0 + 3.0 * t * (1.0 + t))) / m);
+        }
+        if (pc.lutEdge > 0) {
+            bool isEncoded = (pc.lutEncoded != 0);
+            if (isEncoded) v = p3ToEncodedSRGB(v);
+            vec3 origin = vec3(pc.origR, pc.origG, pc.origB);
+            vec3 extent = vec3(pc.extR, pc.extG, pc.extB);
+            float fArr[3];
+            int cellArr[3];
+            for (int c = 0; c < 3; ++c) {
+                float minVal = (!isEncoded && origin[c] == 0.0) ? -65504.0 : 0.0;
+                float u = clamp((v[c] - origin[c]) / extent[c], minVal, 1.0) * float(pc.lutEdge - 1);
+                int lo = min(int(floor(u)), pc.lutEdge - 2);
+                cellArr[c] = lo;
+                fArr[c] = u - float(lo);
+            }
+            int i = 0, j = 1, k = 2;
+            if (fArr[i] < fArr[j]) { int t = i; i = j; j = t; }
+            if (fArr[j] < fArr[k]) { int t = j; j = k; k = t; }
+            if (fArr[i] < fArr[j]) { int t = i; i = j; j = t; }
+
+            ivec3 cell = ivec3(cellArr[0], cellArr[1], cellArr[2]);
+            vec3 A = lutVertex(cell);
+            cell[i] += 1; vec3 B = lutVertex(cell);
+            cell[j] += 1; vec3 C = lutVertex(cell);
+            cell[k] += 1; vec3 D = lutVertex(cell);
+            vec3 res = A + (B - A) * fArr[i] + (C - B) * fArr[j] + (D - C) * fArr[k];
+            v = isEncoded ? encodedSRGBToP3(res) : res;
+        }
+    }
+
+    outTile[idx] = packHalf4(vec4(v, 1.0));
+}
