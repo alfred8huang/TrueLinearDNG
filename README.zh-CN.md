@@ -6,7 +6,7 @@
 [![Release v0.1.0](https://img.shields.io/badge/Release-v0.1.0-0969DA)](https://github.com/alfred8huang/TrueLinearDNG/releases/tag/v0.1.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f)](LICENSE)
 
-[English](README.md) · [RAW 9 实测说明](Docs/RAW9.zh-CN.md) · [Android 模块](android/README.md) · [MIT](LICENSE)
+[English](README.md) · [RAW 9 实测说明](Docs/RAW9.zh-CN.md) · [Indigo 真机对照](Docs/Indigo.zh-CN.md) · [Android 模块](android/README.md) · [MIT](LICENSE)
 
 TrueLinearDNG 是一个不依赖机器学习模型的场景线性 DNG 重建与调色引擎，面向 Apple 平台（Swift 与 Metal）和 Android 平台（C++17、Vulkan 1.1 Compute 与 CPU 回退）。输入一张兼容的 1200 万像素 Apple ProRAW 或 Project Indigo DNG，就能读取场景线性 Display P3 画布，也可以直接导出约 2400 万或 4800 万像素的 10 位 Display P3 HEIF。
 

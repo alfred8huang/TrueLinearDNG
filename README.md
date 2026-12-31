@@ -6,7 +6,7 @@
 [![Release v0.1.0](https://img.shields.io/badge/Release-v0.1.0-0969DA)](https://github.com/alfred8huang/TrueLinearDNG/releases/tag/v0.1.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f)](LICENSE)
 
-[简体中文](README.zh-CN.md) · [RAW 9 measurements](Docs/RAW9.md) · [Android module](android/README.md) · [MIT](LICENSE)
+[简体中文](README.zh-CN.md) · [RAW 9 measurements](Docs/RAW9.md) · [Indigo iPhone benchmark](Docs/Indigo.md) · [Android module](android/README.md) · [MIT](LICENSE)
 
 TrueLinearDNG is a model-free, scene-linear DNG reconstruction and grading engine for Apple platforms (Swift and Metal) and Android (C++17, Vulkan 1.1 Compute, and CPU fallback). Start with a supported 12 MP Apple ProRAW or Project Indigo DNG to read a scene-linear Display P3 canvas for editing, or export a 10-bit Display P3 HEIF at roughly 24 or 48 MP.
 
